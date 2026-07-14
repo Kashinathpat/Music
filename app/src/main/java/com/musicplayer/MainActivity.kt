@@ -102,6 +102,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -126,16 +127,106 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val viewModel = remember { MusicViewModel() }
+            
+            androidx.activity.compose.BackHandler(enabled = viewModel.sheet != null) {
+                viewModel.sheet = null
+            }
+            androidx.activity.compose.BackHandler(enabled = viewModel.sheet == null && viewModel.npOpen) {
+                viewModel.npOpen = false
+            }
+
             val currentSong = viewModel.currentSong
             val activePalette = if (viewModel.dynamic && viewModel.started) {
                 currentSong.palette
             } else {
-                MusicDatabase.SONGS[0].palette
+                viewModel.songs[0].palette
             }
 
-            // Pre-generate covers to prevent lag
-            val covers = remember {
-                MusicDatabase.SONGS.associate { it.id to CoverArtGenerator.generateCover(it) }
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val permission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                android.Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            
+            val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+            ) { isGranted ->
+                if (isGranted) {
+                    viewModel.loadLocalAudio(context)
+                }
+            }
+            
+            LaunchedEffect(Unit) {
+                if (androidx.core.content.ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    viewModel.loadLocalAudio(context)
+                } else {
+                    launcher.launch(permission)
+                }
+            }
+
+            // Pre-generate covers to prevent lag.
+            // Keyed on stable song IDs (not the songs list) so palette updates,
+            // which replace the list, do not wipe loaded thumbnails or restart loading.
+            val songIds = viewModel.songs.map { it.id }
+
+            val covers = remember { androidx.compose.runtime.mutableStateMapOf<String, ImageBitmap>() }
+            remember(songIds) {
+                viewModel.songs.forEach { song ->
+                    if (song.id !in covers) {
+                        covers[song.id] = CoverArtGenerator.generateCover(song)
+                    }
+                }
+                songIds
+            }
+
+            LaunchedEffect(songIds) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val snapshot = viewModel.songs.toList()
+                    for (song in snapshot) {
+                        try {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                val songIdLong = song.id.toLongOrNull() ?: continue
+                                val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, songIdLong)
+                                val size = android.util.Size(512, 512)
+                                val bm = context.contentResolver.loadThumbnail(uri, size, null)
+                                covers[song.id] = bm.asImageBitmap()
+
+                                val p = androidx.palette.graphics.Palette.from(bm).generate()
+                                val vibrant = p.getVibrantColor(android.graphics.Color.DKGRAY)
+                                val darkVibrant = p.getDarkVibrantColor(android.graphics.Color.BLACK)
+                                val lightVibrant = p.getLightVibrantColor(android.graphics.Color.LTGRAY)
+                                val dominant = p.getDominantColor(android.graphics.Color.DKGRAY)
+
+                                val hexVibrant = String.format("#%06X", 0xFFFFFF and vibrant)
+                                val hexDarkVibrant = String.format("#%06X", 0xFFFFFF and darkVibrant)
+                                val hexLightVibrant = String.format("#%06X", 0xFFFFFF and lightVibrant)
+
+                                val baseHex = if (darkVibrant != android.graphics.Color.BLACK) hexDarkVibrant else "#0a0a0a"
+                                val accentHex = if (vibrant != android.graphics.Color.DKGRAY) hexVibrant else hexLightVibrant
+                                val accentInt = if (vibrant != android.graphics.Color.DKGRAY) vibrant else lightVibrant
+                                val onAccentHex = if (androidx.core.graphics.ColorUtils.calculateLuminance(accentInt) > 0.4) "#101010" else "#ffffff"
+
+                                val customPalette = MusicPalette(
+                                    base = baseHex,
+                                    accent = accentHex,
+                                    onAccent = onAccentHex,
+                                    accentSoft = hexLightVibrant,
+                                    bg0 = baseHex,
+                                    bg1 = "#000000",
+                                    surface = String.format("#%06X", 0xFFFFFF and p.getDarkMutedColor(dominant)),
+                                    text = "#ffffff",
+                                    sub = "#b3b3b3"
+                                )
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    viewModel.updateSongPalette(song.id, customPalette)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            // Keep generative fallback
+                        }
+                    }
+                }
             }
 
             MusicTheme(palette = activePalette) {
@@ -526,7 +617,7 @@ fun SongsScreen(
 
             // Play Button
             PressableBox(
-                onClick = { viewModel.playSong(MusicDatabase.SONGS[0].id) },
+                onClick = { if (viewModel.songs.isNotEmpty()) viewModel.playSong(viewModel.songs[0].id) },
                 scale = 0.92f
             ) {
                 Box(
@@ -551,7 +642,7 @@ fun SongsScreen(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            itemsIndexed(MusicDatabase.SONGS) { index, song ->
+            itemsIndexed(viewModel.songs) { index, song ->
                 val isActive = viewModel.started && song.id == viewModel.currentSong.id
                 val isPlaying = isActive && viewModel.playing
 
@@ -964,34 +1055,36 @@ fun NowPlayingScreen(
             val activeLyricRaw = if (lyricsList.isNotEmpty()) lyricsList[activeLyricIndex].line else ""
             val activeLyric = if (activeLyricRaw.startsWith("[")) "♪" else activeLyricRaw
 
-            PressableBox(
-                onClick = { viewModel.sheet = "lyrics" },
-                scale = 0.98f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 13.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+            if (lyricsList.isNotEmpty()) {
+                PressableBox(
+                    onClick = { viewModel.sheet = "lyrics" },
+                    scale = 0.98f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 13.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = null,
-                        tint = palette.getAccentSoftColor().copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = activeLyric,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.getAccentSoftColor(),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = null,
+                            tint = palette.getAccentSoftColor().copy(alpha = 0.7f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = activeLyric,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.getAccentSoftColor(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
 
@@ -1002,6 +1095,24 @@ fun NowPlayingScreen(
                     textColor = palette.getTextColor(),
                     onSeek = { frac -> viewModel.seekTo(frac * song.dur) }
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = fmtTime(viewModel.progress),
+                        fontSize = 12.sp,
+                        color = palette.getSubColor()
+                    )
+                    Text(
+                        text = "-" + fmtTime((song.dur.toFloat() - viewModel.progress).coerceAtLeast(0f)),
+                        fontSize = 12.sp,
+                        color = palette.getSubColor()
+                    )
+                }
 
             // Transport controls
             Row(
@@ -1212,18 +1323,22 @@ fun LyricsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
                         text = song.title,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = palette.getTextColor()
+                        color = palette.getTextColor(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(1.dp))
                     Text(
                         text = song.artist,
                         fontSize = 13.sp,
-                        color = palette.getAccentSoftColor()
+                        color = palette.getAccentSoftColor(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 

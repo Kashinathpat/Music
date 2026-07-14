@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
+    implementation("androidx.palette:palette-ktx:1.0.0")
     
     // Lifecycle and Activity Compose
     implementation(libs.androidx.lifecycle.runtime.ktx)

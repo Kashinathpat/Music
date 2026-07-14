@@ -43,7 +43,7 @@ data class Song(
     val artist: String,
     val album: String,
     val dur: Int, // duration in seconds
-    val palette: MusicPalette,
+    var palette: MusicPalette,
     val spots: List<Spot>,
     val motif: MotifType = MotifType.NONE
 )
@@ -69,14 +69,15 @@ fun parseColor(hex: String): Color {
     }
 }
 
+data class MusicTemplate(
+    val palette: MusicPalette,
+    val spots: List<Spot>,
+    val motif: MotifType = MotifType.NONE
+)
+
 object MusicDatabase {
-    val SONGS = listOf(
-        Song(
-            id = "s1",
-            title = "Slow Dissolve",
-            artist = "Nala Reverie",
-            album = "Tidewater",
-            dur = 218,
+    val TEMPLATES = listOf(
+        MusicTemplate(
             palette = MusicPalette(
                 base = "#06100e", accent = "#34e3c4", onAccent = "#04231d", accentSoft = "#9af3e0",
                 bg0 = "#081512", bg1 = "#040a09", surface = "#0f1f1c", text = "#eafaf5", sub = "#7f9d97"
@@ -89,12 +90,7 @@ object MusicDatabase {
             ),
             motif = MotifType.ARC_S1
         ),
-        Song(
-            id = "s2",
-            title = "Velour",
-            artist = "Marisol Vane",
-            album = "After Hours Club",
-            dur = 247,
+        MusicTemplate(
             palette = MusicPalette(
                 base = "#120710", accent = "#f0529c", onAccent = "#2c0717", accentSoft = "#ffb3d6",
                 bg0 = "#160810", bg1 = "#0a040a", surface = "#211220", text = "#fce9f3", sub = "#a4849a"
@@ -107,12 +103,7 @@ object MusicDatabase {
             ),
             motif = MotifType.NONE
         ),
-        Song(
-            id = "s3",
-            title = "Amber Static",
-            artist = "Coast & Ember",
-            album = "Goldlight",
-            dur = 199,
+        MusicTemplate(
             palette = MusicPalette(
                 base = "#120c05", accent = "#ff9d3c", onAccent = "#2c1402", accentSoft = "#ffd6a0",
                 bg0 = "#140d06", bg1 = "#0a0603", surface = "#211808", text = "#fbeede", sub = "#a8927a"
@@ -125,12 +116,7 @@ object MusicDatabase {
             ),
             motif = MotifType.ARC_S3
         ),
-        Song(
-            id = "s4",
-            title = "Cobalt Hour",
-            artist = "Ilya Frost",
-            album = "Northern Wire",
-            dur = 263,
+        MusicTemplate(
             palette = MusicPalette(
                 base = "#070b16", accent = "#5b8cff", onAccent = "#04102e", accentSoft = "#b9cdff",
                 bg0 = "#080c18", bg1 = "#04060f", surface = "#101729", text = "#e6ecfb", sub = "#8593b8"
@@ -142,54 +128,6 @@ object MusicDatabase {
                 Spot(0.14f, 0.80f, 0.34f, "#7896ff")
             ),
             motif = MotifType.NONE
-        )
-    )
-
-    val LYRICS = mapOf(
-        "s1" to listOf(
-            LyricLine(0f, "[intro]"),
-            LyricLine(14f, "Low tide pulling at the seams"),
-            LyricLine(22f, "of everything I used to be"),
-            LyricLine(31f, "You hum a note I half-remember"),
-            LyricLine(40f, "and the whole room turns to water"),
-            LyricLine(52f, "Slow dissolve, slow dissolve"),
-            LyricLine(61f, "watch the hard edges go soft"),
-            LyricLine(73f, "Hold me while the color runs"),
-            LyricLine(82f, "till there is nothing left to lose"),
-            LyricLine(95f, "Slow dissolve, slow dissolve")
-        ),
-        "s2" to listOf(
-            LyricLine(0f, "[intro]"),
-            LyricLine(12f, "Velvet light on the back wall"),
-            LyricLine(21f, "a glass of something amber"),
-            LyricLine(30f, "You move like the bass line"),
-            LyricLine(39f, "slow and a little dangerous"),
-            LyricLine(51f, "After hours, we are weightless"),
-            LyricLine(60f, "spinning in the afterglow"),
-            LyricLine(72f, "Tell me that the night is endless"),
-            LyricLine(81f, "tell me we don't have to go")
-        ),
-        "s3" to listOf(
-            LyricLine(0f, "[intro]"),
-            LyricLine(10f, "Static on the radio dial"),
-            LyricLine(19f, "gold dust on the dashboard"),
-            LyricLine(28f, "We drove until the morning"),
-            LyricLine(37f, "burned the whole sky open"),
-            LyricLine(49f, "Amber static, amber static"),
-            LyricLine(58f, "humming through the quiet"),
-            LyricLine(70f, "Every mile a little lighter"),
-            LyricLine(79f, "every mile a little free")
-        ),
-        "s4" to listOf(
-            LyricLine(0f, "[intro]"),
-            LyricLine(13f, "Cobalt hour, the city exhales"),
-            LyricLine(22f, "neon bleeding in the rain"),
-            LyricLine(31f, "You are a signal in the static"),
-            LyricLine(40f, "a warm light down the wire"),
-            LyricLine(52f, "Hold the line, hold the line"),
-            LyricLine(61f, "I can hear you in the noise"),
-            LyricLine(73f, "Cobalt hour, do not fade yet"),
-            LyricLine(82f, "stay until the morning comes")
         )
     )
 }

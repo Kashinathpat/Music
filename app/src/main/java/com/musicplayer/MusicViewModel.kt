@@ -46,11 +46,16 @@ class MusicViewModel : ViewModel() {
     var mono by mutableStateOf(false)
     var wifiOnly by mutableStateOf(true)
 
+    val defaultTemplate = MusicDatabase.TEMPLATES[0]
+    val dummySong = Song("dummy", "Loading Library...", "Please wait", "", 1, defaultTemplate.palette, defaultTemplate.spots, defaultTemplate.motif)
+
+    var songs by mutableStateOf(listOf(dummySong))
+
     val currentSong: Song
-        get() = MusicDatabase.SONGS[currentIdx]
+        get() = songs.getOrNull(currentIdx) ?: dummySong
 
     val currentLyrics: List<LyricLine>
-        get() = MusicDatabase.LYRICS[currentSong.id] ?: emptyList()
+        get() = emptyList() // local files have no synced lyrics yet
 
     init {
         // Playback ticker simulation loop
@@ -76,7 +81,6 @@ class MusicViewModel : ViewModel() {
     }
 
     fun advance(dir: Int, auto: Boolean = false) {
-        val songs = MusicDatabase.SONGS
         if (auto && repeat == RepeatMode.ONE) {
             progress = 0f
             return
@@ -111,7 +115,7 @@ class MusicViewModel : ViewModel() {
     }
 
     fun playSong(id: String, open: Boolean = true) {
-        val i = MusicDatabase.SONGS.indexOfFirst { it.id == id }
+        val i = songs.indexOfFirst { it.id == id }
         if (i != -1) {
             currentIdx = i
             progress = 0f
@@ -125,7 +129,7 @@ class MusicViewModel : ViewModel() {
 
     fun shuffleAll() {
         shuffle = true
-        val i = (0 until MusicDatabase.SONGS.size).random()
+        val i = (0 until songs.size).random()
         currentIdx = i
         progress = 0f
         playing = true
@@ -165,5 +169,70 @@ class MusicViewModel : ViewModel() {
 
     fun seekTo(seconds: Float) {
         progress = seconds.coerceIn(0f, currentSong.dur.toFloat())
+    }
+
+    fun loadLocalAudio(context: android.content.Context) {
+        val audioList = mutableListOf<Song>()
+        val projection = arrayOf(
+            android.provider.MediaStore.Audio.Media._ID,
+            android.provider.MediaStore.Audio.Media.TITLE,
+            android.provider.MediaStore.Audio.Media.ARTIST,
+            android.provider.MediaStore.Audio.Media.ALBUM,
+            android.provider.MediaStore.Audio.Media.DURATION
+        )
+        val selection = "${android.provider.MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val sortOrder = "${android.provider.MediaStore.Audio.Media.TITLE} ASC"
+        
+        context.contentResolver.query(
+            android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            null,
+            sortOrder
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media._ID)
+            val titleColumn = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.TITLE)
+            val artistColumn = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ARTIST)
+            val albumColumn = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ALBUM)
+            val durationColumn = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DURATION)
+            
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn).toString()
+                val title = cursor.getString(titleColumn) ?: "Unknown Title"
+                val artist = cursor.getString(artistColumn) ?: "Unknown Artist"
+                val album = cursor.getString(albumColumn) ?: "Unknown Album"
+                val duration = cursor.getInt(durationColumn) / 1000 // Convert ms to seconds
+                
+                // Randomly pick a template from our predefined ones to maintain the beautiful UI
+                val template = MusicDatabase.TEMPLATES.random()
+                
+                audioList.add(Song(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    dur = duration.coerceAtLeast(1),
+                    palette = template.palette,
+                    spots = template.spots,
+                    motif = template.motif
+                ))
+            }
+        }
+        
+        if (audioList.isNotEmpty()) {
+            songs = audioList.toList()
+            currentIdx = 0
+            progress = 0f
+        }
+    }
+
+    fun updateSongPalette(songId: String, newPalette: MusicPalette) {
+        songs = songs.map {
+            if (it.id == songId) {
+                it.copy(palette = newPalette)
+            } else {
+                it
+            }
+        }
     }
 }
