@@ -7,7 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 
 val LocalMusicPalette = staticCompositionLocalOf<MusicPalette> {
-    MusicDatabase.TEMPLATES[0].palette
+    MusicDatabase.DEFAULT_PALETTE
 }
 
 @Composable
