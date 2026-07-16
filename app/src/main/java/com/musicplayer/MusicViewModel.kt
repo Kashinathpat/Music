@@ -68,8 +68,10 @@ class MusicViewModel : ViewModel() {
     val currentSong: Song
         get() = songs.getOrNull(currentIdx) ?: dummySong
 
-    val currentLyrics: List<LyricLine>
-        get() = emptyList() // local files have no synced lyrics yet
+    // Lyrics already embedded in the playing file's ID3 tags; nothing is fetched
+    private val lyricsCache = mutableMapOf<String, List<LyricLine>>()
+    var currentLyrics by mutableStateOf<List<LyricLine>>(emptyList())
+        private set
 
     val covers = mutableStateMapOf<String, ImageBitmap>()
     private val coverJobs = mutableSetOf<String>()
@@ -105,6 +107,7 @@ class MusicViewModel : ViewModel() {
             val c = controller ?: return
             currentIdx = indexOfMediaId(mediaItem?.mediaId) ?: safeQueueIndex(c)
             progress = c.positionSeconds()
+            loadLyricsForCurrentSong()
         }
 
         override fun onPositionDiscontinuity(
@@ -226,6 +229,7 @@ class MusicViewModel : ViewModel() {
                 currentIdx = 0
             }
             playPending()
+            loadLyricsForCurrentSong()
             return
         }
 
@@ -237,6 +241,7 @@ class MusicViewModel : ViewModel() {
         c.repeatMode = repeat.toPlayerMode()
         playlistSynced = true
         playPending()
+        loadLyricsForCurrentSong()
     }
 
     private fun buildMediaItems(): List<MediaItem> = songs.mapNotNull { song ->
@@ -531,6 +536,37 @@ class MusicViewModel : ViewModel() {
             } else {
                 covers.remove(evict)
                 coverJobs.remove(evict)
+            }
+        }
+    }
+
+    // Reads USLT/SYLT tags out of the playing file. Nothing is fetched -- a
+    // song only has lyrics here if they were already embedded in the file.
+    fun loadLyricsForCurrentSong() {
+        val song = currentSong
+        val mediaId = song.id.toLongOrNull()
+        val context = appContext
+        if (mediaId == null || context == null) {
+            currentLyrics = emptyList()
+            return
+        }
+        lyricsCache[song.id]?.let {
+            currentLyrics = it
+            return
+        }
+        currentLyrics = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
+            val lines = try {
+                Id3LyricsReader.read(context, uri) ?: emptyList()
+            } catch (e: Exception) {
+                emptyList()
+            }
+            withContext(Dispatchers.Main) {
+                lyricsCache[song.id] = lines
+                if (currentSong.id == song.id) {
+                    currentLyrics = lines
+                }
             }
         }
     }

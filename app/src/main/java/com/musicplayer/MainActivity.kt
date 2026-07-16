@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -970,34 +971,53 @@ fun NowPlayingScreen(
             val activeLyricRaw = if (lyricsList.isNotEmpty()) lyricsList[activeLyricIndex].line else ""
             val activeLyric = if (activeLyricRaw.startsWith("[")) "♪" else activeLyricRaw
 
-            if (lyricsList.isNotEmpty()) {
-                PressableBox(
-                    onClick = { viewModel.lyricsOpen = true },
-                    scale = 0.98f,
+            // Two lines are always reserved so the layout is identical whether a
+            // song has lyrics, one line, or two. Derived from the text's own line
+            // height so it holds up at any font scale.
+            val lyricLineHeight = 19.sp
+            val reservedHeight = with(androidx.compose.ui.platform.LocalDensity.current) {
+                (lyricLineHeight * 2).toDp()
+            }
+            val hasLyrics = lyricsList.isNotEmpty()
+
+            PressableBox(
+                onClick = { if (hasLyrics) viewModel.lyricsOpen = true },
+                scale = if (hasLyrics) 0.98f else 1f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 13.dp)
+            ) {
+                Row(
+                    // heightIn, not height: a fixed height caps the text at one
+                    // line, so it ellipsizes instead of wrapping
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 13.dp)
+                        .heightIn(min = reservedHeight),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    if (hasLyrics) {
                         Icon(
                             imageVector = Icons.Rounded.Lyrics,
                             contentDescription = null,
                             tint = palette.getAccentSoftColor().copy(alpha = 0.7f),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = activeLyric,
+                            // weight constrains the text to the space left by the
+                            // icon; without it the line never wraps
+                            modifier = Modifier.weight(1f, fill = false),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.getAccentSoftColor(),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
+                            textAlign = TextAlign.Center,
+                            lineHeight = lyricLineHeight
                         )
                     }
                 }
