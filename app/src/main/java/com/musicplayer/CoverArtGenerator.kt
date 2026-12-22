@@ -60,7 +60,8 @@ object CoverArtGenerator {
             bg1 = hex(hsv(hue, 0.36f, 0.045f)),
             surface = hex(hsv(hue, 0.30f, 0.14f)),
             text = hex(hsv(hue, 0.06f, 0.97f)),
-            sub = hex(hsv(hue, 0.14f, 0.62f))
+            sub = hex(hsv(hue, 0.14f, 0.62f)),
+            hue = com.musicplayer.ui.theme.Oklch.hueOf(accent)
         )
     }
 
@@ -264,7 +265,8 @@ object CoverArtGenerator {
             bg1 = "#000000",
             surface = hex(surfaceInt),
             text = "#ffffff",
-            sub = "#b3b3b3"
+            sub = "#b3b3b3",
+            hue = com.musicplayer.ui.theme.Oklch.hueOf(accentInt)
         )
     }
 }

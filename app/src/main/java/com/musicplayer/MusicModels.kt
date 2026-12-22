@@ -2,6 +2,10 @@ package com.musicplayer
 
 import androidx.compose.ui.graphics.Color
 
+enum class ThemeMode {
+    SYSTEM, LIGHT, DARK
+}
+
 data class MusicPalette(
     val base: String,
     val accent: String,
@@ -11,7 +15,8 @@ data class MusicPalette(
     val bg1: String,
     val surface: String,
     val text: String,
-    val sub: String
+    val sub: String,
+    val hue: Float = 295f
 ) {
     fun getBaseColor() = parseColor(base)
     fun getAccentColor() = parseColor(accent)
@@ -39,6 +44,11 @@ data class LyricLine(
     val line: String
 )
 
+data class LyricsData(
+    val lines: List<LyricLine> = emptyList(),
+    val synced: Boolean = false
+)
+
 // Helper to parse hex strings like "#081512" or colors with alpha into Compose Color
 fun parseColor(hex: String): Color {
     val clean = hex.removePrefix("#")
@@ -58,6 +68,7 @@ fun parseColor(hex: String): Color {
 object MusicDatabase {
     val DEFAULT_PALETTE = MusicPalette(
         base = "#06100e", accent = "#34e3c4", onAccent = "#04231d", accentSoft = "#9af3e0",
-        bg0 = "#081512", bg1 = "#040a09", surface = "#0f1f1c", text = "#eafaf5", sub = "#7f9d97"
+        bg0 = "#081512", bg1 = "#040a09", surface = "#0f1f1c", text = "#eafaf5", sub = "#7f9d97",
+        hue = 295f
     )
 }

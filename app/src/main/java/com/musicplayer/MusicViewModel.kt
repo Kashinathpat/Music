@@ -5,11 +5,13 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -58,8 +60,18 @@ class MusicViewModel : ViewModel() {
     var gapless by mutableStateOf(true)
     var autoplay by mutableStateOf(true)
     var dynamic by mutableStateOf(true)
+    var themeMode by mutableStateOf(ThemeMode.DARK)
     var mono by mutableStateOf(false)
     var wifiOnly by mutableStateOf(true)
+
+    // Smooth visual playback clock anchors (updated on player callbacks & periodic sync)
+    var anchorPositionMs by mutableLongStateOf(0L)
+        private set
+    var anchorRealtimeMs by mutableLongStateOf(SystemClock.elapsedRealtime())
+        private set
+
+    var scanning by mutableStateOf(false)
+        private set
 
     val dummySong = Song("dummy", "Loading Library...", "Please wait", "", 1, MusicDatabase.DEFAULT_PALETTE)
 
@@ -69,8 +81,10 @@ class MusicViewModel : ViewModel() {
         get() = songs.getOrNull(currentIdx) ?: dummySong
 
     // Lyrics already embedded in the playing file's ID3 tags; nothing is fetched
-    private val lyricsCache = mutableMapOf<String, List<LyricLine>>()
+    private val lyricsCache = mutableMapOf<String, LyricsData>()
     var currentLyrics by mutableStateOf<List<LyricLine>>(emptyList())
+        private set
+    var currentLyricsSynced by mutableStateOf(false)
         private set
 
     val covers = mutableStateMapOf<String, ImageBitmap>()
@@ -84,17 +98,57 @@ class MusicViewModel : ViewModel() {
     private var controller: MediaController? = null
     private var playlistSynced = false
     private var pendingPlayId: String? = null
+    private var pendingPlayOpensUi = false
     private var consecutiveErrors = 0
 
-    private fun Player.positionSeconds() = currentPosition.coerceAtLeast(0L) / 1000f
+    private fun updateAnchor(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        anchorPositionMs = clamped
+        anchorRealtimeMs = SystemClock.elapsedRealtime()
+        progress = clamped / 1000f
+    }
+
+    private fun syncFromPlayer(c: MediaController) {
+        updateAnchor(c.currentPosition)
+    }
+
+    fun visualPositionSeconds(nowRealtimeMs: Long = SystemClock.elapsedRealtime()): Float {
+        val base = if (playing) {
+            anchorPositionMs + (nowRealtimeMs - anchorRealtimeMs).coerceAtLeast(0L)
+        } else {
+            anchorPositionMs
+        }
+        return (base / 1000f).coerceIn(0f, currentSong.dur.toFloat().coerceAtLeast(1f))
+    }
+
+    fun loadPreferences(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        dynamic = prefs.getBoolean(KEY_DYNAMIC, true)
+        val savedMode = prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.name)
+        themeMode = ThemeMode.entries.firstOrNull { it.name == savedMode } ?: ThemeMode.DARK
+    }
+
+    fun updateDynamic(context: Context, enabled: Boolean) {
+        dynamic = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DYNAMIC, enabled).apply()
+    }
+
+    fun updateThemeMode(context: Context, mode: ThemeMode) {
+        themeMode = mode
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             refreshPlaying()
+            controller?.let { syncFromPlayer(it) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             refreshPlaying()
+            controller?.let { syncFromPlayer(it) }
             if (playbackState == Player.STATE_READY) {
                 // Only a successful load clears the error counter; clearing on
                 // transition would let the error-skip reset its own cap
@@ -106,7 +160,7 @@ class MusicViewModel : ViewModel() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val c = controller ?: return
             currentIdx = indexOfMediaId(mediaItem?.mediaId) ?: safeQueueIndex(c)
-            progress = c.positionSeconds()
+            syncFromPlayer(c)
             loadLyricsForCurrentSong()
         }
 
@@ -115,7 +169,7 @@ class MusicViewModel : ViewModel() {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            controller?.let { progress = it.positionSeconds() }
+            controller?.let { syncFromPlayer(it) }
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -173,8 +227,8 @@ class MusicViewModel : ViewModel() {
         viewModelScope.launch {
             snapshotFlow { playing }.collectLatest { isPlaying ->
                 while (isPlaying && isActive) {
-                    controller?.let { if (playlistSynced) progress = it.positionSeconds() }
-                    delay(200)
+                    controller?.let { if (playlistSynced) syncFromPlayer(it) }
+                    delay(500)
                 }
             }
         }
@@ -220,7 +274,7 @@ class MusicViewModel : ViewModel() {
             playlistSynced = true
             shuffle = c.shuffleModeEnabled
             repeat = fromPlayerMode(c.repeatMode)
-            progress = c.positionSeconds()
+            syncFromPlayer(c)
             started = true
             refreshPlaying()
             if (songs.isNotEmpty()) {
@@ -283,7 +337,7 @@ class MusicViewModel : ViewModel() {
             c.prepare()
             c.pause()
             currentIdx = 0
-            progress = 0f
+            updateAnchor(0L)
         }
         c.shuffleModeEnabled = shuffle
         c.repeatMode = repeat.toPlayerMode()
@@ -291,11 +345,17 @@ class MusicViewModel : ViewModel() {
 
     private fun playPending() {
         val id = pendingPlayId ?: return
-        pendingPlayId = null
         val c = controller ?: return
         val i = indexOfMediaId(id) ?: return
+        pendingPlayId = null
         currentIdx = i
+        started = true
+        if (pendingPlayOpensUi) {
+            npOpen = true
+            pendingPlayOpensUi = false
+        }
         progress = 0f
+        updateAnchor(0L)
         c.seekTo(i, 0L)
         c.play()
     }
@@ -341,13 +401,32 @@ class MusicViewModel : ViewModel() {
                 }
             }
         }
-        progress = c.positionSeconds()
+        syncFromPlayer(c)
     }
 
-    fun playSong(id: String, open: Boolean = true) {
+    var lastTrackDirection by mutableIntStateOf(0)
+        private set
+
+    var trackChangeTick by mutableIntStateOf(0)
+        private set
+
+    fun consumeTrackDirection() {
+        lastTrackDirection = 0
+    }
+
+    fun playSong(id: String, open: Boolean = false) {
         retryConnectIfNeeded()
         val i = songs.indexOfFirst { it.id == id }
-        if (i == -1) return
+        if (i == -1) {
+            pendingPlayId = id
+            pendingPlayOpensUi = open
+            return
+        }
+        val alreadyActive = started && i == currentIdx
+        if (alreadyActive && !open) {
+            npOpen = true
+            return
+        }
         currentIdx = i
         started = true
         if (open) {
@@ -355,10 +434,11 @@ class MusicViewModel : ViewModel() {
         }
         val c = controller
         if (c == null || !ensureSynced()) {
-            pendingPlayId = id // honored as soon as the controller connects
+            pendingPlayId = id
+            pendingPlayOpensUi = open
             return
         }
-        progress = 0f
+        updateAnchor(0L)
         c.seekTo(i, 0L)
         c.play()
     }
@@ -394,19 +474,35 @@ class MusicViewModel : ViewModel() {
         controller?.repeatMode = next.toPlayerMode()
     }
 
+    fun advanceWithDirection(dir: Int) {
+        lastTrackDirection = dir
+        trackChangeTick++
+        advance(dir)
+    }
+
     fun seekTo(seconds: Float) {
         val clamped = seconds.coerceIn(0f, currentSong.dur.toFloat())
-        progress = clamped
+        updateAnchor((clamped * 1000f).toLong())
         if (playlistSynced) {
             controller?.seekTo((clamped * 1000f).toLong())
         }
     }
 
-    fun loadLocalAudio(context: Context) {
+    fun loadLocalAudio(context: Context, minVisualDurationMs: Long = 0L) {
         val ctx = context.applicationContext
+        if (scanning) return
+        val startMs = SystemClock.elapsedRealtime()
+        scanning = minVisualDurationMs > 0L
         viewModelScope.launch(Dispatchers.IO) {
             val audioList = queryAudio(ctx)
+            if (minVisualDurationMs > 0L) {
+                val elapsed = SystemClock.elapsedRealtime() - startMs
+                if (elapsed < minVisualDurationMs) {
+                    delay(minVisualDurationMs - elapsed)
+                }
+            }
             withContext(Dispatchers.Main) {
+                scanning = false
                 if (audioList.isEmpty()) {
                     // Scan ran with permission granted, so an empty result is
                     // authoritative even after a previous READY/DENIED state
@@ -427,15 +523,92 @@ class MusicViewModel : ViewModel() {
                     reconcileQueue(c)
                 } else {
                     currentIdx = 0
-                    progress = 0f
+                    updateAnchor(0L)
                     syncPlaylist()
                 }
+                playPending()
             }
         }
     }
 
     fun onPermissionDenied() {
         libraryState = LibraryState.DENIED
+    }
+
+    var openFailed by mutableStateOf(false)
+        private set
+
+    fun clearOpenFailed() {
+        openFailed = false
+    }
+
+    fun playFromUri(context: Context, uri: Uri) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        openFailed = false
+        viewModelScope.launch(Dispatchers.IO) {
+            val mediaId = resolveMediaId(ctx, uri)
+            withContext(Dispatchers.Main) {
+                if (mediaId == null) {
+                    openFailed = true
+                    return@withContext
+                }
+                if (songs.any { it.id == mediaId }) {
+                    playSong(mediaId, open = true)
+                } else {
+                    playSong(mediaId, open = true) // parks it; drained when the scan lands
+                    loadLocalAudio(ctx)
+                }
+            }
+        }
+    }
+
+    private fun resolveMediaId(context: Context, uri: Uri): String? {
+        if (uri.authority == MediaStore.AUTHORITY) return uri.lastPathSegment
+        return when (uri.scheme) {
+            "content" -> queryDisplayName(context, uri)?.let {
+                matchMediaId(context, MediaStore.Audio.Media.DISPLAY_NAME, it)
+            }
+            "file" -> uri.path?.let { matchMediaId(context, MediaStore.Audio.Media.DATA, it) }
+            else -> null
+        }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? = try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx) else null
+            } else {
+                null
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun matchMediaId(context: Context, column: String, value: String): String? = try {
+        context.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Audio.Media._ID),
+            "$column = ?",
+            arrayOf(value),
+            "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)).toString()
+            } else {
+                null
+            }
+        }
+    } catch (e: Exception) {
+        null
     }
 
     private fun queryAudio(context: Context): List<Song> {
@@ -448,7 +621,8 @@ class MusicViewModel : ViewModel() {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION
         )
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        // The scanner leaves IS_MUSIC NULL on some files, and NULL != 0 is NULL in SQL
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_MUSIC} IS NULL"
         val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
 
         context.contentResolver.query(
@@ -548,24 +722,28 @@ class MusicViewModel : ViewModel() {
         val context = appContext
         if (mediaId == null || context == null) {
             currentLyrics = emptyList()
+            currentLyricsSynced = false
             return
         }
         lyricsCache[song.id]?.let {
-            currentLyrics = it
+            currentLyrics = it.lines
+            currentLyricsSynced = it.synced
             return
         }
         currentLyrics = emptyList()
+        currentLyricsSynced = false
         viewModelScope.launch(Dispatchers.IO) {
             val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
-            val lines = try {
-                Id3LyricsReader.read(context, uri) ?: emptyList()
+            val data = try {
+                Id3LyricsReader.readData(context, uri) ?: LyricsData()
             } catch (e: Exception) {
-                emptyList()
+                LyricsData()
             }
             withContext(Dispatchers.Main) {
-                lyricsCache[song.id] = lines
+                lyricsCache[song.id] = data
                 if (currentSong.id == song.id) {
-                    currentLyrics = lines
+                    currentLyrics = data.lines
+                    currentLyricsSynced = data.synced
                 }
             }
         }
@@ -586,5 +764,11 @@ class MusicViewModel : ViewModel() {
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
         super.onCleared()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "music_prefs"
+        private const val KEY_DYNAMIC = "dynamic_color"
+        private const val KEY_THEME_MODE = "theme_mode"
     }
 }
