@@ -70,6 +70,7 @@ import com.musicplayer.ui.components.EqBars3
 import com.musicplayer.ui.components.MorphingPlayPauseButton
 import com.musicplayer.ui.components.PingPongMarquee
 import com.musicplayer.ui.components.PlainIconButton
+import com.musicplayer.ui.components.SongInfoSheet
 import com.musicplayer.ui.components.fmtTime
 import com.musicplayer.ui.theme.AppMotion
 import com.musicplayer.ui.theme.AppType
@@ -121,6 +122,9 @@ fun LibraryScreen(
     }
 
     val showMini = viewModel.started && viewModel.songs.isNotEmpty()
+    var infoSong by remember { mutableStateOf<Song?>(null) }
+    val filteredOut = viewModel.libraryState == LibraryState.EMPTY &&
+        (viewModel.totalAudioCount > 0 || viewModel.minDurationSec > 0 || viewModel.excludedFolders.isNotEmpty())
 
     Box(
         modifier = Modifier
@@ -177,6 +181,7 @@ fun LibraryScreen(
                         EmptyLibraryState(
                             libraryState = viewModel.libraryState,
                             scanning = viewModel.scanning,
+                            filteredOut = filteredOut,
                             onScanAgain = {
                                 viewModel.loadLocalAudio(context, minVisualDurationMs = 2240L)
                             },
@@ -213,7 +218,8 @@ fun LibraryScreen(
                             } else {
                                 viewModel.playSong(song.id, open = false)
                             }
-                        }
+                        },
+                        onMoreClick = { infoSong = song }
                     )
                 }
             }
@@ -257,6 +263,15 @@ fun LibraryScreen(
                 onThumbBoundsChanged = onMiniThumbBoundsChanged
             )
         }
+
+        val activeInfoSong = infoSong
+        if (activeInfoSong != null) {
+            SongInfoSheet(
+                song = activeInfoSong,
+                cover = coverProvider(activeInfoSong),
+                onDismiss = { infoSong = null }
+            )
+        }
     }
 }
 
@@ -269,7 +284,8 @@ private fun LibrarySongRow(
     isActive: Boolean,
     isPlaying: Boolean,
     turnDeg: Float,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit
 ) {
     val tokens = LocalMusicTokens.current
     val interaction = remember { MutableInteractionSource() }
@@ -352,7 +368,7 @@ private fun LibrarySongRow(
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(start = 11.dp, top = 11.dp, bottom = 11.dp, end = 16.dp),
+            .padding(start = 11.dp, top = 11.dp, bottom = 11.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -416,12 +432,22 @@ private fun LibrarySongRow(
             )
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
         Text(
             text = fmtTime(song.dur.toFloat()),
             style = AppType.rowDuration,
             color = subFg
+        )
+
+        Spacer(modifier = Modifier.width(2.dp))
+
+        PlainIconButton(
+            icon = AppIcons.MoreVert,
+            contentDescription = "Song info for ${song.title}",
+            tint = subFg,
+            size = 38.dp,
+            onClick = onMoreClick
         )
     }
 }
@@ -536,6 +562,7 @@ private fun MiniPlayerPill(
 private fun EmptyLibraryState(
     libraryState: LibraryState,
     scanning: Boolean,
+    filteredOut: Boolean,
     onScanAgain: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
@@ -577,14 +604,16 @@ private fun EmptyLibraryState(
         label = "blob_rot"
     )
 
-    val heading = when (libraryState) {
-        LibraryState.LOADING -> "Scanning your library"
-        LibraryState.DENIED -> "Music access needed"
+    val heading = when {
+        libraryState == LibraryState.LOADING -> "Scanning your library"
+        libraryState == LibraryState.DENIED -> "Music access needed"
+        filteredOut -> "All audio is hidden"
         else -> "No music on this phone yet"
     }
-    val body = when (libraryState) {
-        LibraryState.LOADING -> "Looking for audio files on this phone."
-        LibraryState.DENIED -> "Allow music access in Settings to see your songs."
+    val body = when {
+        libraryState == LibraryState.LOADING -> "Looking for audio files on this phone."
+        libraryState == LibraryState.DENIED -> "Allow music access in Settings to see your songs."
+        filteredOut -> "Adjust minimum length or excluded folders in Settings."
         else -> "Copy audio files to your phone, then scan again."
     }
 

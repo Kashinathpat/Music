@@ -61,6 +61,10 @@ class MusicViewModel : ViewModel() {
     var autoplay by mutableStateOf(true)
     var dynamic by mutableStateOf(true)
     var themeMode by mutableStateOf(ThemeMode.DARK)
+    var minDurationSec by mutableIntStateOf(0)
+    var excludedFolders by mutableStateOf(setOf<String>())
+    var availableFolders by mutableStateOf(listOf<AudioFolder>())
+    var totalAudioCount by mutableIntStateOf(0)
     var mono by mutableStateOf(false)
     var wifiOnly by mutableStateOf(true)
 
@@ -100,6 +104,8 @@ class MusicViewModel : ViewModel() {
     private var pendingPlayId: String? = null
     private var pendingPlayOpensUi = false
     private var pendingRestorePositionMs = 0L
+    private var scanInFlight = false
+    private var rescanQueued = false
     private var consecutiveErrors = 0
 
     private fun updateAnchor(positionMs: Long) {
@@ -133,6 +139,42 @@ class MusicViewModel : ViewModel() {
         val savedPlayback = PlaybackStore.load(ctx)
         shuffle = savedPlayback.shuffle
         repeat = savedPlayback.repeatMode
+
+        val filter = PlaybackStore.loadFilter(ctx)
+        minDurationSec = filter.minDurationSec
+        excludedFolders = filter.excludedFolders
+    }
+
+    fun updateMinDuration(context: Context, seconds: Int) {
+        val clamped = seconds.coerceAtLeast(0)
+        if (minDurationSec == clamped) return
+        minDurationSec = clamped
+        PlaybackStore.saveMinDurationSec(context, clamped)
+        if (AudioLibrary.hasReadAudioPermission(context)) {
+            loadLocalAudio(context)
+        }
+    }
+
+    fun toggleExcludedFolder(context: Context, folderPath: String) {
+        val next = excludedFolders.toMutableSet().apply {
+            if (!add(folderPath)) remove(folderPath)
+        }.toSet()
+        excludedFolders = next
+        PlaybackStore.saveExcludedFolders(context, next)
+        if (AudioLibrary.hasReadAudioPermission(context)) {
+            loadLocalAudio(context)
+        }
+    }
+
+    internal fun applyFilterForTest(filter: LibraryFilter, allSongs: List<Song>) {
+        minDurationSec = filter.minDurationSec
+        excludedFolders = filter.excludedFolders
+        totalAudioCount = allSongs.size
+        availableFolders = allSongs.groupBy { it.folder }
+            .map { (path, list) -> AudioFolder(path, AudioLibrary.folderDisplayName(path), list.size) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.path })
+        songs = AudioLibrary.applyFilter(allSongs, filter)
+        libraryState = if (songs.isEmpty()) LibraryState.EMPTY else LibraryState.READY
     }
 
     internal fun applyRestoredState(saved: SavedPlaybackState) {
@@ -479,11 +521,17 @@ class MusicViewModel : ViewModel() {
 
     fun loadLocalAudio(context: Context, minVisualDurationMs: Long = 0L) {
         val ctx = context.applicationContext
-        if (scanning) return
+        appContext = ctx
+        if (scanInFlight) {
+            rescanQueued = true
+            return
+        }
+        scanInFlight = true
+        val activeFilter = LibraryFilter(minDurationSec, excludedFolders)
         val startMs = SystemClock.elapsedRealtime()
         scanning = minVisualDurationMs > 0L
         viewModelScope.launch(Dispatchers.IO) {
-            val audioList = AudioLibrary.queryAudio(ctx)
+            val scan = AudioLibrary.scanLibrary(ctx, activeFilter)
             if (minVisualDurationMs > 0L) {
                 val elapsed = SystemClock.elapsedRealtime() - startMs
                 if (elapsed < minVisualDurationMs) {
@@ -491,7 +539,11 @@ class MusicViewModel : ViewModel() {
                 }
             }
             withContext(Dispatchers.Main) {
+                scanInFlight = false
                 scanning = false
+                availableFolders = scan.folders
+                totalAudioCount = scan.totalCount
+                val audioList = scan.songs
                 if (audioList.isEmpty()) {
                     // Scan ran with permission granted, so an empty result is
                     // authoritative even after a previous READY/DENIED state
@@ -504,18 +556,33 @@ class MusicViewModel : ViewModel() {
                     }
                     started = false
                     npOpen = false
-                    return@withContext
-                }
-                songs = audioList.map { s -> artworkPalettes[s.id]?.let { s.copy(palette = it) } ?: s }
-                libraryState = LibraryState.READY
-                val c = controller
-                if (playlistSynced && c != null) {
-                    reconcileQueue(c)
                 } else {
-                    applyRestoredState(PlaybackStore.load(ctx))
-                    syncPlaylist()
+                    val updated = audioList.map { s -> artworkPalettes[s.id]?.let { s.copy(palette = it) } ?: s }
+                    val unchanged = libraryState == LibraryState.READY &&
+                        songs.size == updated.size &&
+                        songs.indices.all { i ->
+                            val a = songs[i]
+                            val b = updated[i]
+                            a.id == b.id && a.title == b.title && a.artist == b.artist &&
+                                a.album == b.album && a.dur == b.dur && a.folder == b.folder
+                        }
+                    if (!unchanged) {
+                        songs = updated
+                    }
+                    libraryState = LibraryState.READY
+                    val c = controller
+                    if (playlistSynced && c != null) {
+                        if (!unchanged) reconcileQueue(c)
+                    } else {
+                        applyRestoredState(PlaybackStore.load(ctx))
+                        syncPlaylist()
+                    }
+                    playPending()
                 }
-                playPending()
+                if (rescanQueued) {
+                    rescanQueued = false
+                    loadLocalAudio(ctx)
+                }
             }
         }
     }

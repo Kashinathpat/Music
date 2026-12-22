@@ -3,10 +3,14 @@ package com.musicplayer
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -148,19 +152,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Rescan when returning from system Settings after granting access
+            // Rescan on resume (including when library already has songs) and watch MediaStore changes
             val lifecycleOwner = LocalLifecycleOwner.current
-            DisposableEffect(lifecycleOwner) {
+            DisposableEffect(lifecycleOwner, context) {
+                val mainHandler = Handler(Looper.getMainLooper())
+                val pendingRescan = Runnable {
+                    if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) {
+                        viewModel.loadLocalAudio(context)
+                    }
+                }
+                val mediaObserver = object : ContentObserver(mainHandler) {
+                    override fun onChange(selfChange: Boolean, uri: Uri?) {
+                        mainHandler.removeCallbacks(pendingRescan)
+                        mainHandler.postDelayed(pendingRescan, 600L)
+                    }
+                }
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME &&
-                        (viewModel.libraryState == LibraryState.DENIED || viewModel.libraryState == LibraryState.EMPTY) &&
                         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
                     ) {
                         viewModel.loadLocalAudio(context)
                     }
                 }
+                context.contentResolver.registerContentObserver(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    true,
+                    mediaObserver
+                )
                 lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                onDispose {
+                    mainHandler.removeCallbacks(pendingRescan)
+                    context.contentResolver.unregisterContentObserver(mediaObserver)
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
             }
 
             LaunchedEffect(pendingIntent) {

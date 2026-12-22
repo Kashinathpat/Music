@@ -10,6 +10,11 @@ data class SavedPlaybackState(
     val repeatMode: RepeatMode = RepeatMode.OFF
 )
 
+data class LibraryFilter(
+    val minDurationSec: Int = 0,
+    val excludedFolders: Set<String> = emptySet()
+)
+
 data class ResumeTarget(
     val index: Int,
     val positionMs: Long,
@@ -26,6 +31,27 @@ object PlaybackStore {
     private const val KEY_LAST_POSITION_MS = "last_position_ms"
     private const val KEY_SHUFFLE = "shuffle_enabled"
     private const val KEY_REPEAT = "repeat_mode"
+    private const val KEY_MIN_DURATION_SEC = "min_duration_sec"
+    private const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
+
+    fun loadFilter(context: Context): LibraryFilter {
+        val p = prefs(context)
+        val minDur = p.getInt(KEY_MIN_DURATION_SEC, 0).coerceAtLeast(0)
+        val excluded = p.getStringSet(KEY_EXCLUDED_FOLDERS, emptySet())?.toSet() ?: emptySet()
+        return LibraryFilter(minDurationSec = minDur, excludedFolders = excluded)
+    }
+
+    fun saveMinDurationSec(context: Context, seconds: Int) {
+        prefs(context).edit()
+            .putInt(KEY_MIN_DURATION_SEC, seconds.coerceAtLeast(0))
+            .apply()
+    }
+
+    fun saveExcludedFolders(context: Context, folders: Set<String>) {
+        prefs(context).edit()
+            .putStringSet(KEY_EXCLUDED_FOLDERS, HashSet(folders))
+            .apply()
+    }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -36,7 +36,8 @@ data class Song(
     val album: String,
     val dur: Int, // duration in seconds
     var palette: MusicPalette,
-    val albumId: Long = -1L
+    val albumId: Long = -1L,
+    val folder: String = ""
 )
 
 data class LyricLine(
