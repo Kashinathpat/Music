@@ -8,8 +8,8 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -127,11 +127,12 @@ fun PingPongMarquee(
         }
 
         if (shouldScroll) {
+            val fadeHeight = with(density) { measured.size.height.toDp() }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .width(14.dp)
-                    .fillMaxHeight()
+                    .height(fadeHeight)
                     .background(
                         Brush.horizontalGradient(listOf(fadeColor, Color.Transparent))
                     )
@@ -140,7 +141,7 @@ fun PingPongMarquee(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .width(18.dp)
-                    .fillMaxHeight()
+                    .height(fadeHeight)
                     .background(
                         Brush.horizontalGradient(listOf(Color.Transparent, fadeColor))
                     )

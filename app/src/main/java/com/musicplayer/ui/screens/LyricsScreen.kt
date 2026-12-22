@@ -123,7 +123,9 @@ fun LyricsScreen(
                     style = AppType.lyricsHeaderTitle,
                     color = tokens.on,
                     fadeColor = tokens.c1,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
                 )
                 Spacer(modifier = Modifier.height(1.dp))
                 PingPongMarquee(
@@ -131,7 +133,9 @@ fun LyricsScreen(
                     style = AppType.lyricsHeaderArtist,
                     color = tokens.pri,
                     fadeColor = tokens.c1,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(18.dp)
                 )
             }
 
