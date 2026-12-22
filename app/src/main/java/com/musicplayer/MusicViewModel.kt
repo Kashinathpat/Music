@@ -99,6 +99,7 @@ class MusicViewModel : ViewModel() {
     private var playlistSynced = false
     private var pendingPlayId: String? = null
     private var pendingPlayOpensUi = false
+    private var pendingRestorePositionMs = 0L
     private var consecutiveErrors = 0
 
     private fun updateAnchor(positionMs: Long) {
@@ -122,21 +123,38 @@ class MusicViewModel : ViewModel() {
     }
 
     fun loadPreferences(context: Context) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val ctx = context.applicationContext
+        appContext = ctx
+        val prefs = ctx.getSharedPreferences(PlaybackStore.PREFS_NAME, Context.MODE_PRIVATE)
         dynamic = prefs.getBoolean(KEY_DYNAMIC, true)
         val savedMode = prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.name)
         themeMode = ThemeMode.entries.firstOrNull { it.name == savedMode } ?: ThemeMode.DARK
+
+        val savedPlayback = PlaybackStore.load(ctx)
+        shuffle = savedPlayback.shuffle
+        repeat = savedPlayback.repeatMode
+    }
+
+    internal fun applyRestoredState(saved: SavedPlaybackState) {
+        shuffle = saved.shuffle
+        repeat = saved.repeatMode
+        if (pendingPlayId != null) return
+        val target = PlaybackStore.resolveResumeTarget(songs, saved) ?: return
+        currentIdx = target.index
+        pendingRestorePositionMs = target.positionMs
+        updateAnchor(target.positionMs)
+        started = target.matchedSavedSong
     }
 
     fun updateDynamic(context: Context, enabled: Boolean) {
         dynamic = enabled
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PlaybackStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DYNAMIC, enabled).apply()
     }
 
     fun updateThemeMode(context: Context, mode: ThemeMode) {
         themeMode = mode
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PlaybackStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_THEME_MODE, mode.name).apply()
     }
 
@@ -177,7 +195,7 @@ class MusicViewModel : ViewModel() {
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
-            repeat = fromPlayerMode(repeatMode)
+            repeat = PlaybackStore.repeatFromPlayerMode(repeatMode)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -272,8 +290,9 @@ class MusicViewModel : ViewModel() {
         // is adopted, never replaced
         if (c.mediaItemCount > 0) {
             playlistSynced = true
+            pendingRestorePositionMs = 0L
             shuffle = c.shuffleModeEnabled
-            repeat = fromPlayerMode(c.repeatMode)
+            repeat = PlaybackStore.repeatFromPlayerMode(c.repeatMode)
             syncFromPlayer(c)
             started = true
             refreshPlaying()
@@ -287,31 +306,17 @@ class MusicViewModel : ViewModel() {
             return
         }
 
-        val items = buildMediaItems()
+        val items = AudioLibrary.buildMediaItems(songs)
         if (items.isEmpty()) return
-        c.setMediaItems(items, currentIdx.coerceIn(0, items.size - 1), 0L)
+        val startPosMs = pendingRestorePositionMs
+        pendingRestorePositionMs = 0L
+        c.setMediaItems(items, currentIdx.coerceIn(0, items.size - 1), startPosMs)
         c.prepare()
         c.shuffleModeEnabled = shuffle
-        c.repeatMode = repeat.toPlayerMode()
+        c.repeatMode = PlaybackStore.repeatToPlayerMode(repeat)
         playlistSynced = true
         playPending()
         loadLyricsForCurrentSong()
-    }
-
-    private fun buildMediaItems(): List<MediaItem> = songs.mapNotNull { song ->
-        val mediaId = song.id.toLongOrNull() ?: return@mapNotNull null
-        MediaItem.Builder()
-            .setMediaId(song.id)
-            .setUri(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .setArtworkUri(albumArtUri(song))
-                    .build()
-            )
-            .build()
     }
 
     // Aligns an adopted controller queue with the scanned library so that
@@ -322,7 +327,7 @@ class MusicViewModel : ViewModel() {
             currentIdx = indexOfMediaId(c.currentMediaItem?.mediaId) ?: safeQueueIndex(c)
             return
         }
-        val items = buildMediaItems()
+        val items = AudioLibrary.buildMediaItems(songs)
         if (items.isEmpty()) return
         val keepIdx = indexOfMediaId(c.currentMediaItem?.mediaId)
         if (keepIdx != null) {
@@ -340,7 +345,7 @@ class MusicViewModel : ViewModel() {
             updateAnchor(0L)
         }
         c.shuffleModeEnabled = shuffle
-        c.repeatMode = repeat.toPlayerMode()
+        c.repeatMode = PlaybackStore.repeatToPlayerMode(repeat)
     }
 
     private fun playPending() {
@@ -358,24 +363,6 @@ class MusicViewModel : ViewModel() {
         updateAnchor(0L)
         c.seekTo(i, 0L)
         c.play()
-    }
-
-    private fun albumArtUri(song: Song): Uri? = if (song.albumId >= 0) {
-        ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), song.albumId)
-    } else {
-        null
-    }
-
-    private fun RepeatMode.toPlayerMode(): Int = when (this) {
-        RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-        RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-        RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-    }
-
-    private fun fromPlayerMode(mode: Int): RepeatMode = when (mode) {
-        Player.REPEAT_MODE_ONE -> RepeatMode.ONE
-        Player.REPEAT_MODE_ALL -> RepeatMode.ALL
-        else -> RepeatMode.OFF
     }
 
     fun advance(dir: Int, auto: Boolean = false) {
@@ -461,6 +448,7 @@ class MusicViewModel : ViewModel() {
     fun toggleShuffle() {
         val next = !shuffle
         shuffle = next
+        appContext?.let { PlaybackStore.saveShuffle(it, next) }
         controller?.shuffleModeEnabled = next
     }
 
@@ -471,7 +459,8 @@ class MusicViewModel : ViewModel() {
             RepeatMode.ONE -> RepeatMode.OFF
         }
         repeat = next
-        controller?.repeatMode = next.toPlayerMode()
+        appContext?.let { PlaybackStore.saveRepeat(it, next) }
+        controller?.repeatMode = PlaybackStore.repeatToPlayerMode(next)
     }
 
     fun advanceWithDirection(dir: Int) {
@@ -494,7 +483,7 @@ class MusicViewModel : ViewModel() {
         val startMs = SystemClock.elapsedRealtime()
         scanning = minVisualDurationMs > 0L
         viewModelScope.launch(Dispatchers.IO) {
-            val audioList = queryAudio(ctx)
+            val audioList = AudioLibrary.queryAudio(ctx)
             if (minVisualDurationMs > 0L) {
                 val elapsed = SystemClock.elapsedRealtime() - startMs
                 if (elapsed < minVisualDurationMs) {
@@ -508,6 +497,7 @@ class MusicViewModel : ViewModel() {
                     // authoritative even after a previous READY/DENIED state
                     songs = emptyList()
                     libraryState = LibraryState.EMPTY
+                    pendingRestorePositionMs = 0L
                     if (playlistSynced) {
                         controller?.clearMediaItems()
                         playlistSynced = false
@@ -522,8 +512,7 @@ class MusicViewModel : ViewModel() {
                 if (playlistSynced && c != null) {
                     reconcileQueue(c)
                 } else {
-                    currentIdx = 0
-                    updateAnchor(0L)
+                    applyRestoredState(PlaybackStore.load(ctx))
                     syncPlaylist()
                 }
                 playPending()
@@ -611,52 +600,6 @@ class MusicViewModel : ViewModel() {
         null
     }
 
-    private fun queryAudio(context: Context): List<Song> {
-        val audioList = mutableListOf<Song>()
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION
-        )
-        // The scanner leaves IS_MUSIC NULL on some files, and NULL != 0 is NULL in SQL
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_MUSIC} IS NULL"
-        val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
-
-        context.contentResolver.query(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            selection,
-            null,
-            sortOrder
-        )?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-            val albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-
-            while (cursor.moveToNext()) {
-                val title = cursor.getString(titleColumn) ?: "Unknown Title"
-                val artist = cursor.getString(artistColumn) ?: "Unknown Artist"
-                audioList.add(Song(
-                    id = cursor.getLong(idColumn).toString(),
-                    title = title,
-                    artist = artist,
-                    album = cursor.getString(albumColumn) ?: "Unknown Album",
-                    dur = (cursor.getInt(durationColumn) / 1000).coerceAtLeast(1),
-                    // Replaced later by colors extracted from real album art, if any
-                    palette = CoverArtGenerator.generatePalette(title, artist),
-                    albumId = cursor.getLong(albumIdColumn)
-                ))
-            }
-        }
-        return audioList
-    }
-
     // Lazily loads real album art (or generates a cover) for a song the UI is
     // showing; extraction of the theme palette piggybacks on the same bitmap
     fun requestCover(context: Context, song: Song) {
@@ -684,7 +627,7 @@ class MusicViewModel : ViewModel() {
                 val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
                 context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
             } else {
-                val uri = albumArtUri(song) ?: return null
+                val uri = AudioLibrary.albumArtUri(song.albumId) ?: return null
                 val raw = context.contentResolver.openInputStream(uri)?.use {
                     android.graphics.BitmapFactory.decodeStream(it)
                 } ?: return null
@@ -767,7 +710,6 @@ class MusicViewModel : ViewModel() {
     }
 
     companion object {
-        private const val PREFS_NAME = "music_prefs"
         private const val KEY_DYNAMIC = "dynamic_color"
         private const val KEY_THEME_MODE = "theme_mode"
     }
